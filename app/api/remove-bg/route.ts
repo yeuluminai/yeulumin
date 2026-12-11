@@ -51,6 +51,10 @@ export async function POST(req: NextRequest) {
       if (res.status === 413) return fail(413, typeof detail === "string" ? detail : "Image is too large.");
       if (res.status === 400) return fail(400, "That image couldn't be read. Please try another one.");
       if (res.status === 503) return fail(503, "Background removal is starting up. Please try again in a minute.");
+      // 502/504 come from the host when the service crashed or is restarting
+      if (res.status === 502 || res.status === 504) {
+        return fail(503, "Background removal is temporarily unavailable. Please try again in a minute.");
+      }
       return fail(502, "Background removal failed. Please try again.");
     }
     const png = await res.arrayBuffer();

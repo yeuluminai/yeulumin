@@ -9,6 +9,7 @@ The model loads in a background thread so the server opens its port immediately
 /remove answers 503 and /health reports "ready": false.
 """
 
+import gc
 import hmac
 import io
 import logging
@@ -21,7 +22,7 @@ import onnxruntime as ort
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageOps, UnidentifiedImageError
 from rembg import new_session, remove
 
 API_KEY = os.environ.get("REMBG_API_KEY", "")
@@ -29,6 +30,9 @@ MODEL = os.environ.get("REMBG_MODEL", "u2netp")
 MAX_BYTES = int(os.environ.get("REMBG_MAX_BYTES", str(10 * 1024 * 1024)))
 MAX_SIDE = int(os.environ.get("REMBG_MAX_SIDE", "2048"))
 THREADS = int(os.environ.get("REMBG_THREADS", "1"))
+# The model runs on a copy no larger than this; its mask is then scaled up to the original.
+# Keeps peak memory low on small instances (the models work at 320–1024 px internally anyway).
+WORK_SIDE = int(os.environ.get("REMBG_WORK_SIDE", "1024"))
 
 if not API_KEY:
     raise RuntimeError("Set REMBG_API_KEY before starting the service.")
@@ -76,10 +80,26 @@ def health():
 
 
 def run_removal(image: Image.Image) -> bytes:
+    image = ImageOps.exif_transpose(image)  # match the orientation the model sees
+    full = image.convert("RGBA")
+    del image
+
+    small = full.convert("RGB")
+    small.thumbnail((WORK_SIDE, WORK_SIDE), Image.Resampling.LANCZOS)
     with infer_lock:
-        result = remove(image.convert("RGBA"), session=state["session"])
+        mask = remove(small, session=state["session"], only_mask=True)
+    del small
+
+    mask = mask.convert("L").resize(full.size, Image.Resampling.BILINEAR)
+    # Keep any transparency the original already had
+    mask = ImageChops.multiply(full.getchannel("A"), mask)
+    full.putalpha(mask)
+    del mask
+
     out = io.BytesIO()
-    result.save(out, format="PNG", optimize=True)
+    full.save(out, format="PNG", compress_level=6)
+    del full
+    gc.collect()
     return out.getvalue()
 
 

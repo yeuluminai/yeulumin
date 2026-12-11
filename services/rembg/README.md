@@ -41,6 +41,7 @@ seconds while the model loads.
 |---|---|---|
 | `REMBG_API_KEY` | (required) | Shared secret; requests without it get 401 |
 | `REMBG_MODEL` | `isnet-general-use` | Build setting (`--build-arg`, or an env var on Render): rebuild after changing it. `u2netp` fits 512 MB instances; `isnet-general-use` needs about 2 GB; `birefnet-general` is best but heavier still |
+| `REMBG_WORK_SIDE` | 1024 | The model runs on a copy no larger than this and the mask is scaled up to the original; lower it if memory is tight |
 | `REMBG_THREADS` | 1 | CPU threads per image; raise on bigger instances for speed |
 | `REMBG_MAX_BYTES` | 10 MB | Largest upload accepted |
 | `REMBG_MAX_SIDE` | 2048 | Largest image side in pixels |
