@@ -1,15 +1,17 @@
 FROM python:3.11-slim
 
 # Model baked into the image. Override at build time (e.g. a REMBG_MODEL env var on Render,
-# or `docker build --build-arg REMBG_MODEL=u2netp .`). u2netp fits 512 MB instances;
-# isnet-general-use gives cleaner edges but needs about 2 GB of RAM.
-ARG REMBG_MODEL=isnet-general-use
+# or `docker build --build-arg REMBG_MODEL=isnet-general-use .`). u2netp fits 512 MB instances;
+# isnet-general-use gives cleaner edges but needs about 2 GB of RAM while processing an image
+# (it loads fine on 512 MB, then gets killed on the first request).
+ARG REMBG_MODEL=u2netp
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     U2NET_HOME=/models \
     REMBG_MODEL=${REMBG_MODEL} \
-    OMP_NUM_THREADS=1
+    OMP_NUM_THREADS=1 \
+    MALLOC_ARENA_MAX=2
 
 WORKDIR /app
 
