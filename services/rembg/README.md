@@ -40,8 +40,11 @@ seconds while the model loads.
 | Variable | Default | Notes |
 |---|---|---|
 | `REMBG_API_KEY` | (required) | Shared secret; requests without it get 401 |
-| `REMBG_MODEL` | `isnet-general-use` | Also a build-time setting: rebuild after changing it. Others: `u2net`, `u2netp` (small, fast), `birefnet-general` (best, heavier) |
+| `REMBG_MODEL` | `isnet-general-use` | Build setting (`--build-arg`, or an env var on Render): rebuild after changing it. `u2netp` fits 512 MB instances; `isnet-general-use` needs about 2 GB; `birefnet-general` is best but heavier still |
+| `REMBG_THREADS` | 1 | CPU threads per image; raise on bigger instances for speed |
 | `REMBG_MAX_BYTES` | 10 MB | Largest upload accepted |
 | `REMBG_MAX_SIDE` | 2048 | Largest image side in pixels |
+
+The model loads in the background after start-up: `/health` shows `"ready": true` once it can take requests (until then `/remove` answers 503).
 
 Check each model's licence before using it commercially.

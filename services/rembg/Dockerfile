@@ -1,16 +1,22 @@
 FROM python:3.11-slim
 
+# Model baked into the image. Override at build time (e.g. a REMBG_MODEL env var on Render,
+# or `docker build --build-arg REMBG_MODEL=u2netp .`). u2netp fits 512 MB instances;
+# isnet-general-use gives cleaner edges but needs about 2 GB of RAM.
+ARG REMBG_MODEL=isnet-general-use
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     U2NET_HOME=/models \
-    REMBG_MODEL=isnet-general-use
+    REMBG_MODEL=${REMBG_MODEL} \
+    OMP_NUM_THREADS=1
 
 WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Download the model at build time so containers start without fetching ~170 MB
+# Download the model at build time so containers start without fetching it
 RUN python -c "import os; from rembg import new_session; new_session(os.environ['REMBG_MODEL'])"
 
 COPY app.py .

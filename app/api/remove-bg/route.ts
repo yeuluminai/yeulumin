@@ -50,6 +50,7 @@ export async function POST(req: NextRequest) {
       console.error("rembg service error:", res.status, detail);
       if (res.status === 413) return fail(413, typeof detail === "string" ? detail : "Image is too large.");
       if (res.status === 400) return fail(400, "That image couldn't be read. Please try another one.");
+      if (res.status === 503) return fail(503, "Background removal is starting up. Please try again in a minute.");
       return fail(502, "Background removal failed. Please try again.");
     }
     const png = await res.arrayBuffer();
