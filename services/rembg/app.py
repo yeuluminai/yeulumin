@@ -7,6 +7,10 @@ browsers directly: the Next.js route /api/remove-bg checks the user and forwards
 The model loads in a background thread so the server opens its port immediately
 (hosts like Render give up if no port opens within a few minutes). Until it is ready,
 /remove answers 503 and /health reports "ready": false.
+
+The rembg models run directly on onnxruntime. The rembg package itself is not imported:
+it pulls in pymatting/numba/llvmlite, which take about 420 MB on import, and that alone
+overflows a 512 MB instance on the first request.
 """
 
 import gc
@@ -22,8 +26,8 @@ import onnxruntime as ort
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
+import numpy as np
 from PIL import Image, ImageChops, ImageOps, UnidentifiedImageError
-from rembg import new_session, remove
 
 API_KEY = os.environ.get("REMBG_API_KEY", "")
 MODEL = os.environ.get("REMBG_MODEL", "u2netp")
@@ -34,6 +38,18 @@ THREADS = int(os.environ.get("REMBG_THREADS", "1"))
 # Keeps peak memory low on small instances (the models work at 320–1024 px internally anyway).
 WORK_SIDE = int(os.environ.get("REMBG_WORK_SIDE", "1024"))
 
+MODEL_DIR = os.environ.get("REMBG_MODEL_DIR", "/models")
+
+# Preprocessing per model, as the rembg sessions do it: (mean, std, input side)
+MODEL_SPECS = {
+    "u2netp": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225), 320),
+    "u2net": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225), 320),
+    "silueta": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225), 320),
+    "isnet-general-use": ((0.5, 0.5, 0.5), (1.0, 1.0, 1.0), 1024),
+}
+
+if MODEL not in MODEL_SPECS:
+    raise RuntimeError(f"REMBG_MODEL must be one of {', '.join(MODEL_SPECS)}")
 if not API_KEY:
     raise RuntimeError("Set REMBG_API_KEY before starting the service.")
 
@@ -58,7 +74,11 @@ def lean_session_options() -> ort.SessionOptions:
 def load_model():
     started = time.monotonic()
     try:
-        state["session"] = new_session(MODEL, sess_opts=lean_session_options())
+        state["session"] = ort.InferenceSession(
+            os.path.join(MODEL_DIR, f"{MODEL}.onnx"),
+            sess_options=lean_session_options(),
+            providers=["CPUExecutionProvider"],
+        )
         log.info("Model %s ready in %.1fs", MODEL, time.monotonic() - started)
     except Exception as err:  # keep serving /health so the failure is visible
         state["error"] = str(err)
@@ -79,6 +99,26 @@ def health():
     return {"ok": state["error"] is None, "ready": state["session"] is not None, "model": MODEL, "error": state["error"]}
 
 
+def predict_mask(image: Image.Image) -> Image.Image:
+    """Foreground mask (L, same size as image), matching rembg's output for these models."""
+    mean, std, side = MODEL_SPECS[MODEL]
+    session = state["session"]
+    pixels = np.asarray(image.convert("RGB").resize((side, side), Image.Resampling.LANCZOS))
+    levels = np.arange(256, dtype=np.float64) / max(int(pixels.max()), 1)
+    tensor = np.empty((1, 3, side, side), dtype=np.float32)
+    for c in range(3):
+        lookup = ((levels - mean[c]) / std[c]).astype(np.float32)
+        tensor[0, c] = lookup[pixels[:, :, c]]
+    del pixels
+
+    pred = session.run(None, {session.get_inputs()[0].name: tensor})[0][0, 0]
+    del tensor
+    lo, hi = float(pred.min()), float(pred.max())
+    pred = (pred - lo) / max(hi - lo, 1e-6)
+    mask = Image.fromarray((pred * 255).astype(np.uint8), mode="L")
+    return mask.resize(image.size, Image.Resampling.LANCZOS)
+
+
 def run_removal(image: Image.Image) -> bytes:
     image = ImageOps.exif_transpose(image)  # match the orientation the model sees
     full = image.convert("RGBA")
@@ -87,7 +127,7 @@ def run_removal(image: Image.Image) -> bytes:
     small = full.convert("RGB")
     small.thumbnail((WORK_SIDE, WORK_SIDE), Image.Resampling.LANCZOS)
     with infer_lock:
-        mask = remove(small, session=state["session"], only_mask=True)
+        mask = predict_mask(small)
     del small
 
     mask = mask.convert("L").resize(full.size, Image.Resampling.BILINEAR)

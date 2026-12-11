@@ -1,5 +1,6 @@
-rembg[cpu]>=2.0.60,<3
+onnxruntime>=1.17,<2
+numpy>=1.26
+pillow>=10
 fastapi>=0.110,<1
 uvicorn>=0.29,<1
 python-multipart>=0.0.9
-pillow>=10

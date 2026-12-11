@@ -8,7 +8,7 @@ ARG REMBG_MODEL=u2netp
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    U2NET_HOME=/models \
+    REMBG_MODEL_DIR=/models \
     REMBG_MODEL=${REMBG_MODEL} \
     OMP_NUM_THREADS=1 \
     MALLOC_ARENA_MAX=2
@@ -19,7 +19,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Download the model at build time so containers start without fetching it
-RUN python -c "import os; from rembg import new_session; new_session(os.environ['REMBG_MODEL'])"
+RUN mkdir -p /models && python -c "import os, urllib.request; m = os.environ['REMBG_MODEL']; \
+    urllib.request.urlretrieve(f'https://github.com/danielgatis/rembg/releases/download/v0.0.0/{m}.onnx', f'/models/{m}.onnx')"
 
 COPY app.py .
 
