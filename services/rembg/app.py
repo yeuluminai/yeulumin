@@ -25,7 +25,7 @@ from PIL import Image, UnidentifiedImageError
 from rembg import new_session, remove
 
 API_KEY = os.environ.get("REMBG_API_KEY", "")
-MODEL = os.environ.get("REMBG_MODEL", "isnet-general-use")
+MODEL = os.environ.get("REMBG_MODEL", "u2netp")
 MAX_BYTES = int(os.environ.get("REMBG_MAX_BYTES", str(10 * 1024 * 1024)))
 MAX_SIDE = int(os.environ.get("REMBG_MAX_SIDE", "2048"))
 THREADS = int(os.environ.get("REMBG_THREADS", "1"))
