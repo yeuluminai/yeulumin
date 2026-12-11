@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Crop, RotateCcw, X, Check } from "lucide-react";
 import type { DesignSource } from "@/components/viewer/useViewerStore";
+import { drawCroppedSquare } from "@/app/lib/designImage";
 
 type Rect = { x: number; y: number; w: number; h: number };
 type DragMode = "move" | "nw" | "ne" | "sw" | "se";
@@ -14,8 +15,6 @@ const ASPECTS: { id: string; label: string; ratio: number | null }[] = [
   { id: "3:4", label: "3:4", ratio: 3 / 4 },
   { id: "16:9", label: "16:9", ratio: 16 / 9 },
 ];
-
-const MAX_OUTPUT = 1024;
 
 function ratioOf(aspect: string) {
   return ASPECTS.find((a) => a.id === aspect)?.ratio ?? null;
@@ -36,21 +35,6 @@ function fitAspect(around: Rect, ratio: number, imgW: number, imgH: number): Rec
   return { x, y, w, h };
 }
 
-function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.lineTo(x + w - rr, y);
-  ctx.arcTo(x + w, y, x + w, y + rr, rr);
-  ctx.lineTo(x + w, y + h - rr);
-  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
-  ctx.lineTo(x + rr, y + h);
-  ctx.arcTo(x, y + h, x, y + h - rr, rr);
-  ctx.lineTo(x, y + rr);
-  ctx.arcTo(x, y, x + rr, y, rr);
-  ctx.closePath();
-}
-
 interface ImageCropModalProps {
   source: DesignSource;
   onCancel: () => void;
@@ -67,6 +51,8 @@ export default function ImageCropModal({ source, onCancel, onApply }: ImageCropM
   const [displayScale, setDisplayScale] = useState(1);
   const [busy, setBusy] = useState(false);
   const drag = useRef<{ mode: DragMode; startX: number; startY: number; start: Rect } | null>(null);
+  // With the background removed, crop the cut-out (same pixel size as the original)
+  const displaySrc = source.bgRemoved && source.cutout ? source.cutout : source.src;
 
   // Load the source image
   useEffect(() => {
@@ -81,8 +67,8 @@ export default function ImageCropModal({ source, onCancel, onApply }: ImageCropM
       setCrop(valid ? saved : full);
     };
     el.onerror = () => setLoadError(true);
-    el.src = source.src;
-  }, [source]);
+    el.src = displaySrc;
+  }, [source, displaySrc]);
 
   // Fit the image into the available space
   useEffect(() => {
@@ -183,28 +169,9 @@ export default function ImageCropModal({ source, onCancel, onApply }: ImageCropM
     if (!img || !crop) return;
     setBusy(true);
     try {
-      const scale = Math.min(1, MAX_OUTPUT / Math.max(crop.w, crop.h));
-      const outW = Math.max(1, Math.round(crop.w * scale));
-      const outH = Math.max(1, Math.round(crop.h * scale));
-      const side = Math.max(outW, outH);
-
-      // Draw the cropped region, clipped to a rounded rect, centered on a transparent square
-      const canvas = document.createElement("canvas");
-      canvas.width = side;
-      canvas.height = side;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("Canvas not supported");
-      const ox = (side - outW) / 2;
-      const oy = (side - outH) / 2;
-      const r = (radius / 100) * Math.min(outW, outH);
-      ctx.save();
-      roundedRectPath(ctx, ox, oy, outW, outH, r);
-      ctx.clip();
-      ctx.drawImage(img, crop.x, crop.y, crop.w, crop.h, ox, oy, outW, outH);
-      ctx.restore();
-
-      onApply(canvas.toDataURL("image/png"), {
-        src: source.src,
+      const squareDataUrl = drawCroppedSquare(img, crop, radius);
+      onApply(squareDataUrl, {
+        ...source, // keeps the original and any background-removal state
         crop: { x: Math.round(crop.x), y: Math.round(crop.y), w: Math.round(crop.w), h: Math.round(crop.h) },
         radius,
         aspect,
@@ -270,7 +237,7 @@ export default function ImageCropModal({ source, onCancel, onApply }: ImageCropM
             <div className="p-10 text-xs text-neutral-500">Loading image…</div>
           ) : (
             <div className="relative overflow-hidden touch-none" style={{ width: dispW, height: dispH }}>
-              <img src={source.src} alt="" draggable={false} className="block w-full h-full pointer-events-none" />
+              <img src={displaySrc} alt="" draggable={false} className="block w-full h-full pointer-events-none" />
               {/* Crop box: the huge shadow dims everything outside it, the radius previews rounding */}
               <div
                 onPointerDown={(e) => startDrag("move", e)}

@@ -11,6 +11,7 @@ import Footer from "../components/Footer";
 import GrainOverlay from "../components/GrainOverlay";
 import { useCartStore } from "../store/cartStore";
 import { getGarmentFrontAndBackSnapshots } from "../lib/garmentRenderer";
+import { createLayer } from "@/components/viewer/useViewerStore";
 import SizePickerModal, { type SizeOption } from "../components/SizePickerModal";
 
 interface SavedCustomization {
@@ -90,17 +91,18 @@ export default function UserCollectionPage() {
     setSizeFor(null);
     const isHoodieItem = item.name.toLowerCase().includes("hoodie") || (item.description && item.description.toLowerCase().includes("hoodie"));
     const garmentType = isHoodieItem ? "hoodie" : "tshirt";
-    const snapshots = await getGarmentFrontAndBackSnapshots(
-      item.color,
-      garmentType,
-      item.custom_texture_url,
-      (item.decal_target as any) || "front",
-      item.decal_scale || 0.35,
-      item.decal_pos_x || 0,
-      item.decal_pos_y || 0.05,
-      "front",
-      item.design
-    );
+    const layers = item.custom_texture_url
+      ? [
+          createLayer({
+            src: item.custom_texture_url,
+            side: item.decal_target === "back" ? "back" : "front",
+            scale: item.decal_scale || 0.35,
+            x: item.decal_pos_x || 0,
+            y: item.decal_pos_y || 0.05,
+          }),
+        ]
+      : [];
+    const snapshots = await getGarmentFrontAndBackSnapshots(item.color, garmentType, layers, "front");
 
     addItem({
       id: `configured-${item.id}-${Date.now()}`,

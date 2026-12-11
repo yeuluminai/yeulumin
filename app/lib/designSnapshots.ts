@@ -2,22 +2,11 @@
 // reopened in the Design Lab. Stored in IndexedDB (images are too large for localStorage),
 // keyed by the cart item id.
 import { idbDel, idbGet, idbSet } from "./idbKv";
-import { useViewerStore, type ViewerState } from "@/components/viewer/useViewerStore";
+import { useViewerStore, layersFromLegacy, type ViewerState } from "@/components/viewer/useViewerStore";
 
 export type DesignSnapshot = Pick<
   ViewerState,
-  | "color"
-  | "design"
-  | "view"
-  | "size"
-  | "customTextureUrl"
-  | "customPrompt"
-  | "designSource"
-  | "decalScale"
-  | "decalPosX"
-  | "decalPosY"
-  | "decalTarget"
-  | "garmentType"
+  "color" | "view" | "size" | "customPrompt" | "layers" | "garmentType"
 > & { style?: string };
 
 const key = (cartItemId: string) => `cart-design:${cartItemId}`;
@@ -26,21 +15,28 @@ export function captureDesignSnapshot(style?: string): DesignSnapshot {
   const s = useViewerStore.getState();
   return {
     color: s.color,
-    design: s.design,
     view: s.view,
     size: s.size,
-    customTextureUrl: s.customTextureUrl,
     customPrompt: s.customPrompt,
-    designSource: s.designSource,
-    decalScale: s.decalScale,
-    decalPosX: s.decalPosX,
-    decalPosY: s.decalPosY,
-    decalTarget: s.decalTarget,
+    layers: s.layers,
     garmentType: s.garmentType,
     style,
   };
 }
 
+// Snapshots saved before layers existed hold one image with its placement at the top level
+const LEGACY_KEYS = ["customTextureUrl", "designSource", "decalScale", "decalPosX", "decalPosY", "decalTarget", "design"];
+
+function normalizeSnapshot(raw: Record<string, unknown>): DesignSnapshot {
+  const layers = Array.isArray(raw.layers) ? raw.layers : layersFromLegacy(raw);
+  const rest = { ...raw };
+  LEGACY_KEYS.forEach((k) => delete rest[k]);
+  return { ...rest, layers } as DesignSnapshot;
+}
+
 export const saveDesignSnapshot = (cartItemId: string, snapshot: DesignSnapshot) => idbSet(key(cartItemId), snapshot);
-export const loadDesignSnapshot = (cartItemId: string) => idbGet<DesignSnapshot>(key(cartItemId));
+export const loadDesignSnapshot = async (cartItemId: string) => {
+  const raw = await idbGet<Record<string, unknown>>(key(cartItemId));
+  return raw ? normalizeSnapshot(raw) : undefined;
+};
 export const deleteDesignSnapshot = (cartItemId: string) => idbDel(key(cartItemId));

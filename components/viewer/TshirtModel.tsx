@@ -5,122 +5,70 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { useGLTF, Decal, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import { DecalGeometry } from "three/examples/jsm/geometries/DecalGeometry.js";
-import { useViewerStore } from "./useViewerStore";
+import { useViewerStore, type DesignLayer } from "./useViewerStore";
 import { registerGarmentCapturer } from "./snapshotRegistry";
 
 // Preload only the light default model. The oversized (~18MB) and hoodie (~43MB) GLBs are
 // fetched on demand — preloading everything at once made the selected garment crawl in.
 useGLTF.preload("/models/tshirt.glb");
 
-// Helper function to generate design textures on a 512x512 canvas
-function generateDesignTexture(designId: string): THREE.CanvasTexture | null {
-  if (designId === "none" || designId === "logo") return null;
+// One texture per distinct image (layers that share an image share its texture).
+// Textures are created as images load and disposed once no layer uses them.
+function useLayerTextures(layers: DesignLayer[]) {
+  const [textures, setTextures] = useState<Map<string, THREE.Texture>>(() => new Map());
+  const cacheRef = useRef(new Map<string, THREE.Texture>());
+  const loadingRef = useRef(new Set<string>());
+  const wantedRef = useRef(new Set<string>());
 
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
+  useEffect(() => {
+    const cache = cacheRef.current;
+    const wanted = new Set(layers.map((l) => l.src));
+    wantedRef.current = wanted;
+    let changed = false;
 
-  // Clear canvas
-  ctx.clearRect(0, 0, 512, 512);
-
-  if (designId === "stripe") {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
-    for (let i = 0; i < 10; i++) {
-      if (i % 2 === 0) {
-        ctx.fillRect(0, i * 52, 512, 52);
+    for (const [src, tex] of cache) {
+      if (!wanted.has(src)) {
+        tex.dispose();
+        cache.delete(src);
+        changed = true;
       }
     }
-  } else if (designId === "abstract") {
-    // 8 radial gradients
-    for (let i = 0; i < 8; i++) {
-      const x = Math.random() * 512;
-      const y = Math.random() * 512;
-      const r = 50 + Math.random() * 100;
-      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
-      grad.addColorStop(0, "rgba(123, 47, 255, 0.6)");
-      grad.addColorStop(1, "rgba(123, 47, 255, 0)");
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // 6 bezier curves
-    ctx.strokeStyle = "rgba(0, 255, 178, 0.3)";
-    ctx.lineWidth = 4;
-    for (let i = 0; i < 6; i++) {
-      ctx.beginPath();
-      ctx.moveTo(Math.random() * 512, Math.random() * 512);
-      ctx.bezierCurveTo(
-        Math.random() * 512, Math.random() * 512,
-        Math.random() * 512, Math.random() * 512,
-        Math.random() * 512, Math.random() * 512
+
+    const loader = new THREE.TextureLoader();
+    wanted.forEach((src) => {
+      if (cache.has(src) || loadingRef.current.has(src)) return;
+      loadingRef.current.add(src);
+      loader.load(
+        src,
+        (tex) => {
+          loadingRef.current.delete(src);
+          if (!wantedRef.current.has(src)) {
+            tex.dispose(); // layer was removed while its image was loading
+            return;
+          }
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = 8;
+          tex.needsUpdate = true;
+          cache.set(src, tex);
+          setTextures(new Map(cache));
+        },
+        undefined,
+        () => loadingRef.current.delete(src)
       );
-      ctx.stroke();
-    }
-  } else if (designId === "circuit") {
-    // Generate 12 random grid-snapped points (on a 60px grid)
-    const points: { x: number; y: number }[] = [];
-    const gridSize = 60;
-    const cols = Math.floor(512 / gridSize);
-    for (let i = 0; i < 12; i++) {
-      const col = Math.floor(Math.random() * (cols - 2)) + 1;
-      const row = Math.floor(Math.random() * (cols - 2)) + 1;
-      points.push({ x: col * gridSize + gridSize / 2, y: row * gridSize + gridSize / 2 });
-    }
+    });
 
-    // Connect them with L-shaped paths (horizontal then vertical)
-    ctx.strokeStyle = "rgba(0, 255, 178, 0.35)";
-    ctx.lineWidth = 3;
-    for (let i = 0; i < points.length - 1; i++) {
-      const p1 = points[i];
-      const p2 = points[i + 1];
-      ctx.beginPath();
-      ctx.moveTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p1.y); // Horizontal
-      ctx.lineTo(p2.x, p2.y); // Vertical
-      ctx.stroke();
-    }
+    if (changed) setTextures(new Map(cache));
+  }, [layers]);
 
-    // Draw 4px filled circles at each point
-    ctx.fillStyle = "#00FFB2";
-    for (const p of points) {
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (designId === "ai") {
-    // Central radial gradient
-    const grad = ctx.createRadialGradient(256, 256, 0, 256, 256, 200);
-    grad.addColorStop(0, "rgba(123, 47, 255, 0.3)");
-    grad.addColorStop(1, "rgba(123, 47, 255, 0)");
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(256, 256, 200, 0, Math.PI * 2);
-    ctx.fill();
+  useEffect(() => {
+    const cache = cacheRef.current;
+    return () => {
+      cache.forEach((t) => t.dispose());
+      cache.clear();
+    };
+  }, []);
 
-    // 20 random semi-transparent circles with purple/mint strokes
-    for (let i = 0; i < 20; i++) {
-      ctx.strokeStyle = Math.random() > 0.5 ? "rgba(123, 47, 255, 0.4)" : "rgba(0, 255, 178, 0.4)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(Math.random() * 512, Math.random() * 512, 10 + Math.random() * 40, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Hexagon glyph "⬡" in white at center
-    ctx.fillStyle = "#FFFFFF";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = "bold 120px sans-serif";
-    ctx.fillText("⬡", 256, 256);
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.needsUpdate = true;
-  return texture;
+  return textures;
 }
 
 interface TshirtModelProps {
@@ -132,17 +80,11 @@ export default function TshirtModel({
   scale = 1.1,
   autoRotateSpeed = 1.0,
 }: TshirtModelProps) {
-  const {
-    color,
-    design,
-    view,
-    customTextureUrl,
-    decalScale,
-    decalPosY,
-    decalPosX,
-    decalTarget,
-    garmentType
-  } = useViewerStore();
+  const color = useViewerStore((s) => s.color);
+  const view = useViewerStore((s) => s.view);
+  const layers = useViewerStore((s) => s.layers);
+  const garmentType = useViewerStore((s) => s.garmentType);
+  const textures = useLayerTextures(layers);
   const meshRef = useRef<THREE.Mesh>(null);
   const controlsRef = useRef<any>(null);
 
@@ -260,68 +202,11 @@ export default function TshirtModel({
     }
   }, [useSceneRenderer, scene]);
 
-  const [canvasTexture, setCanvasTexture] = useState<THREE.CanvasTexture | null>(null);
-
+  // ── Print decals for multi-mesh garments (hoodie / oversized) ──
+  // These GLBs are split across several meshes with nested transforms, so each layer is
+  // projected in world space onto every fabric mesh it touches and parented to that mesh.
   useEffect(() => {
-    if (design === "ai" && customTextureUrl) {
-      setCanvasTexture(null);
-      return;
-    }
-    const newTex = generateDesignTexture(design);
-    setCanvasTexture(newTex);
-
-    return () => {
-      if (newTex) {
-        newTex.dispose();
-      }
-    };
-  }, [design, customTextureUrl]);
-
-  const [logoTexture, setLogoTexture] = useState<THREE.Texture | null>(null);
-
-  useEffect(() => {
-    if (design !== "logo") {
-      setLogoTexture(null);
-      return;
-    }
-    const loader = new THREE.TextureLoader();
-    const tex = loader.load("/logos/trimmed_yeulumin ai-05.png", (loaded) => {
-      loaded.colorSpace = THREE.SRGBColorSpace;
-      loaded.anisotropy = 8;
-      loaded.needsUpdate = true;
-      setLogoTexture(loaded);
-    });
-    return () => {
-      tex.dispose();
-    };
-  }, [design]);
-
-  const [customTexture, setCustomTexture] = useState<THREE.Texture | null>(null);
-
-  useEffect(() => {
-    if (design !== "ai" || !customTextureUrl) {
-      setCustomTexture(null);
-      return;
-    }
-    const loader = new THREE.TextureLoader();
-    const tex = loader.load(customTextureUrl, (loaded) => {
-      loaded.colorSpace = THREE.SRGBColorSpace;
-      loaded.anisotropy = 8;
-      loaded.needsUpdate = true;
-      setCustomTexture(loaded);
-    });
-    return () => {
-      tex.dispose();
-    };
-  }, [design, customTextureUrl]);
-
-  // ── Print decal for multi-mesh garments (hoodie / oversized) ──
-  // These GLBs are split across several meshes with nested transforms, so we project the
-  // decal in world space onto every fabric mesh it touches and parent the result to that mesh.
-  const activeTexture = customTexture || logoTexture || canvasTexture;
-
-  useEffect(() => {
-    if (!useSceneRenderer || !scene || !activeTexture) return;
+    if (!useSceneRenderer || !scene || layers.length === 0) return;
 
     scene.updateWorldMatrix(true, true);
 
@@ -344,53 +229,65 @@ export default function TshirtModel({
     // Placement params are tuned on the classic tee (≈0.55 wide, 0.61 tall); map them proportionally
     const REF_W = 0.55;
     const REF_H = 0.61;
-    const isBackSide = decalTarget === "back";
     const chestAnchor = isHoodie ? 0.1 : 0.13; // chest height above garment center (fraction of height)
     const widthFactor = isHoodie ? 0.9 : 1.0;
-
-    const x = center.x + (decalPosX / REF_W) * size.x * (isBackSide ? -1 : 1);
-    const y = center.y + chestAnchor * size.y + ((decalPosY - 0.05) / REF_H) * size.y;
-    const printSize = (decalScale / REF_W) * size.x * widthFactor;
-
-    // Find the actual fabric surface at (x, y) on the chosen side
-    const dirZ = isBackSide ? 1 : -1;
-    const origin = new THREE.Vector3(x, y, isBackSide ? box.min.z - 1 : box.max.z + 1);
-    const raycaster = new THREE.Raycaster(origin, new THREE.Vector3(0, 0, dirZ));
-    const hit = raycaster.intersectObjects(fabric, false)[0];
-    const projectorPos = hit ? hit.point.clone() : new THREE.Vector3(x, y, isBackSide ? box.min.z : box.max.z);
-
-    const orientation = new THREE.Euler(0, isBackSide ? Math.PI : 0, 0);
     const depth = size.z * 0.5; // deep enough to wrap the surface, shallow enough to miss the other side
-    const projectorSize = new THREE.Vector3(printSize, printSize, depth);
-    const projectorBox = new THREE.Box3().setFromCenterAndSize(projectorPos, projectorSize);
-
-    // Unlit + no tone mapping: the print keeps its true colors instead of being washed out
-    const material = new THREE.MeshBasicMaterial({
-      map: activeTexture,
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      toneMapped: false,
-    });
 
     const created: THREE.Mesh[] = [];
+    const materials: THREE.Material[] = [];
     const meshBox = new THREE.Box3();
-    fabric.forEach((m) => {
-      meshBox.setFromObject(m);
-      if (!meshBox.intersectsBox(projectorBox)) return;
-      const geom = new DecalGeometry(m, projectorPos, orientation, projectorSize);
-      if (!geom.attributes.position || geom.attributes.position.count === 0) {
-        geom.dispose();
-        return;
-      }
-      // DecalGeometry outputs world-space vertices; convert to the mesh's local space so it follows the mesh
-      geom.applyMatrix4(m.matrixWorld.clone().invert());
-      const decalMesh = new THREE.Mesh(geom, material);
-      decalMesh.userData.isDecal = true;
-      decalMesh.renderOrder = 1;
-      m.add(decalMesh);
-      created.push(decalMesh);
+
+    layers.forEach((layer, index) => {
+      const texture = textures.get(layer.src);
+      if (!texture) return;
+
+      const isBackSide = layer.side === "back";
+      const x = center.x + (layer.x / REF_W) * size.x * (isBackSide ? -1 : 1);
+      const y = center.y + chestAnchor * size.y + ((layer.y - 0.05) / REF_H) * size.y;
+      const printSize = (layer.scale / REF_W) * size.x * widthFactor;
+
+      // Find the actual fabric surface at (x, y) on the chosen side
+      const dirZ = isBackSide ? 1 : -1;
+      const origin = new THREE.Vector3(x, y, isBackSide ? box.min.z - 1 : box.max.z + 1);
+      const raycaster = new THREE.Raycaster(origin, new THREE.Vector3(0, 0, dirZ));
+      const hit = raycaster.intersectObjects(fabric, false)[0];
+      const projectorPos = hit ? hit.point.clone() : new THREE.Vector3(x, y, isBackSide ? box.min.z : box.max.z);
+
+      const orientation = new THREE.Euler(0, isBackSide ? Math.PI : 0, layer.rotation || 0);
+      const projectorSize = new THREE.Vector3(printSize, printSize, depth);
+      // Generous bounds check (a rotated print reaches further out than its unrotated square)
+      const projectorBox = new THREE.Box3().setFromCenterAndSize(
+        projectorPos,
+        new THREE.Vector3(printSize * 1.5, printSize * 1.5, depth)
+      );
+
+      // Unlit + no tone mapping: the print keeps its true colors instead of being washed out
+      const material = new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4 - index,
+        toneMapped: false,
+      });
+      materials.push(material);
+
+      fabric.forEach((m) => {
+        meshBox.setFromObject(m);
+        if (!meshBox.intersectsBox(projectorBox)) return;
+        const geom = new DecalGeometry(m, projectorPos, orientation, projectorSize);
+        if (!geom.attributes.position || geom.attributes.position.count === 0) {
+          geom.dispose();
+          return;
+        }
+        // DecalGeometry outputs world-space vertices; convert to the mesh's local space so it follows the mesh
+        geom.applyMatrix4(m.matrixWorld.clone().invert());
+        const decalMesh = new THREE.Mesh(geom, material);
+        decalMesh.userData.isDecal = true;
+        decalMesh.renderOrder = 1 + index; // later layers draw on top
+        m.add(decalMesh);
+        created.push(decalMesh);
+      });
     });
 
     return () => {
@@ -398,9 +295,9 @@ export default function TshirtModel({
         d.parent?.remove(d);
         d.geometry.dispose();
       });
-      material.dispose();
+      materials.forEach((m) => m.dispose());
     };
-  }, [useSceneRenderer, scene, activeTexture, decalPosX, decalPosY, decalScale, decalTarget, isHoodie, responsiveScale]);
+  }, [useSceneRenderer, scene, layers, textures, isHoodie, responsiveScale]);
 
   // ── Product shots for the cart: render the real garment straight-on from the front and back ──
   useEffect(() => {
@@ -530,11 +427,6 @@ export default function TshirtModel({
   // Projection depth for the classic tee (~0.27 units thick): shallow enough that a front
   // print never bleeds through onto the back collar/sides, deep enough to wrap the chest curve.
   const TEE_DECAL_DEPTH = 0.1;
-  const isBack = decalTarget === "back";
-  const decalZ = isBack ? -0.125 : 0.125;
-  const decalRotY = isBack ? Math.PI : 0;
-  const adjustedPosX = isBack ? -decalPosX : decalPosX;
-
   return (
     <>
       {useSceneRenderer ? (
@@ -550,39 +442,25 @@ export default function TshirtModel({
             geometry={shirtMeshNode.geometry}
             material={shirtMeshNode.material}
           >
-            {canvasTexture && (
-              <Decal
-                mesh={meshRef as any}
-                position={[adjustedPosX, decalPosY, decalZ]}
-                rotation={[0, decalRotY, 0]}
-                scale={[decalScale, decalScale, TEE_DECAL_DEPTH]}
-                map={canvasTexture}
-                polygonOffsetFactor={-1}
-                material-toneMapped={false}
-              />
-            )}
-            {logoTexture && (
-              <Decal
-                mesh={meshRef as any}
-                position={[adjustedPosX, decalPosY, decalZ]}
-                rotation={[0, decalRotY, 0]}
-                scale={[decalScale, decalScale, TEE_DECAL_DEPTH]}
-                map={logoTexture}
-                polygonOffsetFactor={-1}
-                material-toneMapped={false}
-              />
-            )}
-            {customTexture && (
-              <Decal
-                mesh={meshRef as any}
-                position={[adjustedPosX, decalPosY, decalZ]}
-                rotation={[0, decalRotY, 0]}
-                scale={[decalScale, decalScale, TEE_DECAL_DEPTH]}
-                map={customTexture}
-                polygonOffsetFactor={-1}
-                material-toneMapped={false}
-              />
-            )}
+            {layers.map((layer, index) => {
+              const texture = textures.get(layer.src);
+              if (!texture) return null;
+              const isBack = layer.side === "back";
+              return (
+                <Decal
+                  key={layer.id}
+                  mesh={meshRef as any}
+                  position={[isBack ? -layer.x : layer.x, layer.y, isBack ? -0.125 : 0.125]}
+                  rotation={[0, isBack ? Math.PI : 0, layer.rotation || 0]}
+                  scale={[layer.scale, layer.scale, TEE_DECAL_DEPTH]}
+                  map={texture}
+                  polygonOffsetFactor={-1 - index}
+                  renderOrder={1 + index}
+                  material-depthWrite={false}
+                  material-toneMapped={false}
+                />
+              );
+            })}
           </mesh>
         </group>
       )}

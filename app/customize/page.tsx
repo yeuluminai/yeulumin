@@ -44,12 +44,23 @@ import {
   RotateCcw,
   Trash2,
   Crop,
-  Loader2
+  Loader2,
+  Copy,
+  BringToFront,
+  SendToBack,
+  Eraser
 } from "lucide-react";
 import GrainOverlay from "../components/GrainOverlay";
 import ImageCropModal from "../components/ImageCropModal";
+import { removeBackground, renderDesignImage } from "../lib/designImage";
 import { captureDesignSnapshot, saveDesignSnapshot, loadDesignSnapshot } from "../lib/designSnapshots";
-import type { DesignSource } from "@/components/viewer/useViewerStore";
+import {
+  createLayer,
+  MAX_LAYERS,
+  type DesignLayer,
+  type DesignSource,
+  type PrintSide,
+} from "@/components/viewer/useViewerStore";
 
 // Dynamically import 3D Viewer to disable SSR (Window and WebGL references)
 const TshirtViewer = dynamic(() => import("@/components/viewer/TshirtViewer"), {
@@ -170,34 +181,42 @@ export default function DesignLabPage() {
   // States from store
   const {
     color,
-    design,
     view,
     size,
-    quantity,
-    customTextureUrl,
     customPrompt,
-    designSource,
-    decalScale,
-    decalPosY,
-    decalPosX,
-    decalTarget,
+    layers,
+    selectedLayerId,
     garmentType,
     setColor,
-    setDesign,
     setView,
     setSize,
-    setQuantity,
-    setCustomTextureUrl,
     setCustomPrompt,
-    setDesignSource,
     addToHistory,
-    setDecalScale,
-    setDecalPosY,
-    setDecalPosX,
-    setDecalTarget,
     setGarmentType,
-    resetDecalPlacement,
+    addLayer,
+    updateLayer,
+    removeLayer,
+    duplicateLayer,
+    moveLayer,
+    selectLayer,
+    resetLayerPlacement,
+    clearLayers,
   } = useViewerStore();
+
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? null;
+  const selectedIndex = selectedLayer ? layers.indexOf(selectedLayer) : -1;
+  // Side new images go on: the selected image's side, else the side being viewed
+  const activeSide: PrintSide = selectedLayer?.side ?? (view === "back" ? "back" : "front");
+  const atLayerLimit = layers.length >= MAX_LAYERS;
+
+  // Keep a valid selection (e.g. after a restore or when the selected image is gone)
+  useEffect(() => {
+    if (layers.length > 0 && !layers.some((l) => l.id === selectedLayerId)) {
+      selectLayer(layers[layers.length - 1].id);
+    }
+  }, [layers, selectedLayerId, selectLayer]);
+
+  const layerLimitMessage = `You can place up to ${MAX_LAYERS} images. Remove one to add another.`;
 
   // Rotating prompt placeholder hook
   const rotatingPlaceholder = useRotatingPlaceholder();
@@ -256,37 +275,71 @@ export default function DesignLabPage() {
   const editingItem = editingCartId ? cartItems.find((i) => i.id === editingCartId) ?? null : null;
 
   // Crop / rounded-corner editor session
+  // layerId: the image being re-edited, or null for a new upload
   const [cropSession, setCropSession] = useState<{
     source: DesignSource;
-    target: "front" | "back";
+    target: PrintSide;
     name: string;
+    layerId: string | null;
   } | null>(null);
 
   const applyCroppedImage = (dataUrl: string, source: DesignSource) => {
     if (!cropSession) return;
-    const { target, name } = cropSession;
-    setCustomTextureUrl(dataUrl); // (clears designSource, so set it after)
-    setDesignSource(source);
-    setCustomPrompt(name);
+    const { target, name, layerId } = cropSession;
+    if (layerId && useViewerStore.getState().layers.some((l) => l.id === layerId)) {
+      updateLayer(layerId, { src: dataUrl, source });
+      selectLayer(layerId);
+    } else {
+      if (!addLayer(createLayer({ src: dataUrl, source, name, side: target }))) {
+        alert(layerLimitMessage);
+        setCropSession(null);
+        return;
+      }
+      if (!customPrompt) setCustomPrompt(name);
+    }
     addToHistory(dataUrl);
-    setDesign("ai");
-    setDecalTarget(target);
     setView(target);
     setShowPlacement(true); // let the user fine-tune right away
     setCropSession(null);
   };
 
-  // Re-open the editor for the design currently on the garment
-  const openCropForCurrent = () => {
-    if (!customTextureUrl) return;
+  // Re-open the crop editor for one of the images on the garment
+  const openCropForLayer = (layer: DesignLayer) => {
     setCropSession({
-      source: designSource ?? { src: customTextureUrl, crop: null, radius: 0, aspect: "free" },
-      target: decalTarget,
-      name: customPrompt || "Custom Design",
+      source: layer.source ?? { src: layer.src, crop: null, radius: 0, aspect: "free" },
+      target: layer.side,
+      name: layer.name,
+      layerId: layer.id,
     });
   };
+  // Background removal (per image). The original is kept in layer.source, so this toggles.
+  const [bgBusyId, setBgBusyId] = useState<string | null>(null);
+  const toggleBackground = async (layer: DesignLayer) => {
+    if (bgBusyId) return;
+    const source: DesignSource = layer.source ?? { src: layer.src, crop: null, radius: 0, aspect: "free" };
+    const turnOn = !source.bgRemoved;
+    setBgBusyId(layer.id);
+    try {
+      let cutout = source.cutout ?? null;
+      if (turnOn && !cutout) cutout = await removeBackground(source.src);
+      const src = await renderDesignImage(turnOn && cutout ? cutout : source.src, source.crop, source.radius);
+      // The image may have been removed or re-cropped while this ran
+      const current = useViewerStore.getState().layers.find((l) => l.id === layer.id);
+      if (!current || (current.source?.src ?? current.src) !== source.src) return;
+      updateLayer(layer.id, {
+        src,
+        source: { ...(current.source ?? source), cutout, bgRemoved: turnOn },
+      });
+    } catch (err) {
+      console.error("Background removal failed:", err);
+      alert(err instanceof Error ? err.message : "Background removal failed. Please try again.");
+    } finally {
+      setBgBusyId(null);
+    }
+  };
+
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const hasDesign = !!customTextureUrl || design !== "none";
+  const hasDesign = layers.length > 0;
 
   // Auto-cancel the delete confirmation after a few seconds
   useEffect(() => {
@@ -298,10 +351,8 @@ export default function DesignLabPage() {
   // Remove the current design (also from the saved/cached copy) so the user can start over.
   // Garment type and fabric color are kept.
   const handleDeleteDesign = () => {
-    setCustomTextureUrl(null);
+    clearLayers();
     setCustomPrompt(null);
-    setDesign("none");
-    resetDecalPlacement();
     setView("front");
     setShowPlacement(false);
     setConfirmDelete(false);
@@ -312,7 +363,7 @@ export default function DesignLabPage() {
   };
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const modelFileInputRef = useRef<HTMLInputElement>(null);
-  const pendingUploadTarget = useRef<"front" | "back">("front");
+  const pendingUploadTarget = useRef<PrintSide>("front");
 
   // Prompt reference image state
   const [referenceImage, setReferenceImage] = useState<string | null>(null);
@@ -366,9 +417,13 @@ export default function DesignLabPage() {
   };
 
   // Open file picker for placing an image on the model at the chosen side
-  const startModelUpload = (target: "front" | "back") => {
-    pendingUploadTarget.current = target;
+  const startModelUpload = (target: PrintSide) => {
     setUploadMenuOpen(false);
+    if (useViewerStore.getState().layers.length >= MAX_LAYERS) {
+      alert(layerLimitMessage);
+      return;
+    }
+    pendingUploadTarget.current = target;
     modelFileInputRef.current?.click();
   };
 
@@ -386,6 +441,7 @@ export default function DesignLabPage() {
         source: { src: dataUrl, crop: null, radius: 0, aspect: "free" },
         target: pendingUploadTarget.current,
         name: file.name.replace(/\.[^.]+$/, "") || "Uploaded Design",
+        layerId: null,
       });
     } catch (err: any) {
       console.error("Image upload failed:", err);
@@ -416,10 +472,12 @@ export default function DesignLabPage() {
   useEffect(() => {
     const applyParams = () => {
     const state = useViewerStore.getState();
-    if (state.customTextureUrl && isCatalogDesignUrl(state.customTextureUrl)) {
-      useViewerStore.setState({ customTextureUrl: null, designSource: null, design: "none" });
+    // Catalog designs are buy-only: drop any that ended up on the garment
+    const allowedLayers = state.layers.filter((l) => !isCatalogDesignUrl(l.src));
+    if (allowedLayers.length !== state.layers.length) {
+      useViewerStore.setState({ layers: allowedLayers });
     }
-    if (state.garmentChosen || state.customTextureUrl || state.design !== "none") {
+    if (state.garmentChosen || allowedLayers.length > 0) {
       setShowGarmentModal(false); // a saved garment/design was restored
     }
 
@@ -435,7 +493,11 @@ export default function DesignLabPage() {
           return;
         }
         const { style, ...viewerFields } = snap;
-        useViewerStore.setState({ ...viewerFields, garmentChosen: true });
+        useViewerStore.setState({
+          ...viewerFields,
+          selectedLayerId: viewerFields.layers[0]?.id ?? null,
+          garmentChosen: true,
+        });
         if (style) setSelectedTag(style);
         setEditingCartId(editId);
         setShowGarmentModal(false);
@@ -468,9 +530,15 @@ export default function DesignLabPage() {
     }
 
     if (textureParam) {
-      setCustomTextureUrl(textureParam);
-      setCustomPrompt(nameParam ? decodeURIComponent(nameParam) : "Custom Streetwear Graphic");
-      setDesign("ai");
+      const name = nameParam ? decodeURIComponent(nameParam) : "Custom Streetwear Graphic";
+      // A reload keeps the param; don't stack the same image again
+      const existing = useViewerStore.getState().layers.find((l) => l.src === textureParam);
+      if (existing) {
+        selectLayer(existing.id);
+      } else if (!addLayer(createLayer({ src: textureParam, name, side: "front" }))) {
+        alert(layerLimitMessage);
+      }
+      setCustomPrompt(name);
       setShowGarmentModal(false);
     }
     };
@@ -480,7 +548,8 @@ export default function DesignLabPage() {
       return;
     }
     return useViewerStore.persist.onFinishHydration(() => applyParams());
-  }, [setColor, setCustomTextureUrl, setCustomPrompt, setDesign, setView, setDecalTarget, setGarmentType]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, after the saved design is restored
+  }, []);
 
   const handleRefinePrompt = async () => {
     const idea = prompt.trim();
@@ -499,7 +568,7 @@ export default function DesignLabPage() {
           prompt: idea,
           style: selectedTag,
           garment: garmentType,
-          printSide: decalTarget,
+          printSide: activeSide,
           fabric: describeFabric(color), // so suggestions use inks that read on this fabric colour
         }),
       });
@@ -526,6 +595,11 @@ export default function DesignLabPage() {
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prompt.trim()) return;
+    if (useViewerStore.getState().layers.length >= MAX_LAYERS) {
+      alert(layerLimitMessage);
+      return;
+    }
+    const targetSide = activeSide;
 
     setIsGenerating(true);
 
@@ -547,10 +621,14 @@ export default function DesignLabPage() {
         throw new Error(data.error || "Failed to generate design");
       }
 
-      setCustomTextureUrl(data.image);
+      // Each generation is added as a new image on the side being designed
+      if (!addLayer(createLayer({ src: data.image, name: prompt.trim(), side: targetSide }))) {
+        alert(layerLimitMessage);
+        return;
+      }
       setCustomPrompt(prompt);
       addToHistory(data.image);
-      setDesign("ai");
+      setView(targetSide);
     } catch (err) {
       console.error("AI Generation failed:", err);
       alert("Failed to synthesize design textures. Proceeding with default assets.");
@@ -582,17 +660,11 @@ export default function DesignLabPage() {
 
     const updating = mode === "auto" && !!editingItem;
     setCartSuccess(true);
-    const activeDecalUrl = customTextureUrl || (design === "logo" ? "/logos/trimmed_yeulumin ai-05.png" : null);
     const snapshots = await getGarmentFrontAndBackSnapshots(
       color,
       garmentType,
-      activeDecalUrl,
-      decalTarget,
-      decalScale,
-      decalPosX,
-      decalPosY,
-      view === "back" ? "back" : "front",
-      design
+      layers,
+      view === "back" ? "back" : "front"
     );
 
     const details = {
@@ -644,18 +716,14 @@ export default function DesignLabPage() {
     setWishlistSuccess(true);
 
     try {
-      const activeDecalUrl = customTextureUrl || (design === "logo" ? "/logos/trimmed_yeulumin ai-05.png" : null);
       const snapshots = await getGarmentFrontAndBackSnapshots(
         color,
         garmentType,
-        activeDecalUrl,
-        decalTarget,
-        decalScale,
-        decalPosX,
-        decalPosY,
-        view === "back" ? "back" : "front",
-        design
+        layers,
+        view === "back" ? "back" : "front"
       );
+      // The collection table holds one placement; record the first image's
+      const first = layers[0];
       const { error } = await supabase.from("customizations").insert({
         user_id: user.id,
         name: `Bespoke ${selectedTag} ${garmentType === "hoodie" ? "Hoodie" : garmentType === "oversized" ? "Oversized Tee" : "Tee"}`,
@@ -664,10 +732,10 @@ export default function DesignLabPage() {
         design: selectedTag.toLowerCase(),
         custom_texture_url: snapshots.front,
         custom_prompt: prompt,
-        decal_scale: decalScale,
-        decal_pos_x: decalPosX,
-        decal_pos_y: decalPosY,
-        decal_target: decalTarget,
+        decal_scale: first?.scale ?? 0.35,
+        decal_pos_x: first?.x ?? 0,
+        decal_pos_y: first?.y ?? 0.05,
+        decal_target: first?.side ?? "front",
       });
 
       if (error) throw error;
@@ -685,114 +753,258 @@ export default function DesignLabPage() {
   const refineReady =
     prompt.trim().length > 0 && !refining && !refinement && !isGenerating && prompt !== appliedRefinement;
 
-  // Print placement controls (rendered over the stage on larger screens, below it on phones)
-  const nudgeX = (d: number) => setDecalPosX(clamp(useViewerStore.getState().decalPosX + d, POS_X_RANGE));
-  const nudgeY = (d: number) => setDecalPosY(clamp(useViewerStore.getState().decalPosY + d, POS_Y_RANGE));
-  const nudgeScale = (d: number) => setDecalScale(clamp(useViewerStore.getState().decalScale + d, SCALE_RANGE));
+  // Print placement controls (rendered over the stage on larger screens, below it on phones).
+  // They edit the selected image; the strip at the top picks which one.
+  const nudgeLayer = (key: "x" | "y" | "scale", d: number, range: [number, number]) => {
+    const s = useViewerStore.getState();
+    const layer = s.layers.find((l) => l.id === s.selectedLayerId);
+    if (layer) updateLayer(layer.id, { [key]: clamp(layer[key] + d, range) });
+  };
+  const nudgeX = (d: number) => nudgeLayer("x", d, POS_X_RANGE);
+  const nudgeY = (d: number) => nudgeLayer("y", d, POS_Y_RANGE);
+  const nudgeScale = (d: number) => nudgeLayer("scale", d, SCALE_RANGE);
+  const rotateBy = (deg: number) => {
+    const s = useViewerStore.getState();
+    const layer = s.layers.find((l) => l.id === s.selectedLayerId);
+    if (!layer) return;
+    let next = Math.round(((layer.rotation || 0) * 180) / Math.PI + deg) % 360;
+    if (next > 180) next -= 360;
+    if (next <= -180) next += 360;
+    updateLayer(layer.id, { rotation: (next * Math.PI) / 180 });
+  };
+  const selectAndShow = (layer: DesignLayer) => {
+    selectLayer(layer.id);
+    setView(layer.side);
+  };
   const moveBtn = "h-11 flex-1 sm:h-9 sm:w-9 sm:flex-none";
+  const iconBtn =
+    "h-8 w-8 sm:h-7 sm:w-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors disabled:opacity-30 disabled:cursor-default";
+  // Checkerboard behind thumbnails so transparent images stay visible
+  const checkerBg = {
+    backgroundImage:
+      "linear-gradient(45deg,#e5e5e5 25%,transparent 25%),linear-gradient(-45deg,#e5e5e5 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e5e5e5 75%),linear-gradient(-45deg,transparent 75%,#e5e5e5 75%)",
+    backgroundSize: "10px 10px",
+    backgroundPosition: "0 0,0 5px,5px -5px,-5px 0",
+  };
 
   const placementPanel = (
     <div className="bg-white/95 backdrop-blur-md border border-neutral-200 rounded-2xl shadow-xl p-3">
-      <div className="flex items-center justify-between gap-2 mb-3 sm:mb-2.5">
+      <div className="flex items-center justify-between gap-2 mb-2">
         <span className="text-[10px] font-mono text-neutral-400 uppercase tracking-widest font-bold whitespace-nowrap">
-          Adjust print
+          Images {layers.length > 0 && `(${layers.length}/${MAX_LAYERS})`}
         </span>
-        <div className="flex items-center gap-1">
-          {customTextureUrl && (
-            <button
-              type="button"
-              onClick={openCropForCurrent}
-              className="h-8 sm:h-7 px-2 rounded-lg text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 hover:bg-blue-100 flex items-center gap-1 cursor-pointer"
-              title="Crop the image and round its corners"
-            >
-              <Crop className="h-3.5 w-3.5" />
-              <span className="sm:hidden">Crop</span>
-              <span className="hidden sm:inline">Crop &amp; corners</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              const target = decalTarget;
-              resetDecalPlacement();
-              setDecalTarget(target);
-            }}
-            className="h-8 sm:h-7 px-2 rounded-lg text-[10px] font-bold uppercase tracking-wider text-neutral-500 hover:text-blue-600 hover:bg-blue-50 flex items-center gap-1 cursor-pointer"
-            title="Reset position & size"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Reset</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowPlacement(false)}
-            className="h-8 w-8 sm:h-7 sm:w-7 rounded-lg text-neutral-500 hover:bg-neutral-100 flex items-center justify-center cursor-pointer"
-            title="Done"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowPlacement(false)}
+          className="h-8 w-8 sm:h-7 sm:w-7 rounded-lg text-neutral-500 hover:bg-neutral-100 flex items-center justify-center cursor-pointer"
+          title="Done"
+        >
+          <X className="h-4 w-4" />
+        </button>
       </div>
 
-      {/* Phones: 2-column grid with a full-width move row; larger screens: one row */}
-      <div className="grid grid-cols-2 gap-x-3 gap-y-3 sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-x-4">
-        {/* Side */}
-        <div className="flex flex-col items-center gap-1">
-          <div className="flex w-full sm:w-auto bg-neutral-100 p-1 rounded-xl">
-            {(["front", "back"] as const).map((target) => (
-              <button
-                key={target}
-                type="button"
-                onClick={() => {
-                  setDecalTarget(target);
-                  setView(target);
-                }}
-                className={`flex-1 sm:flex-none px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase rounded-lg cursor-pointer transition-all ${
-                  decalTarget === target ? "bg-white text-blue-600 shadow-sm" : "text-neutral-500 hover:text-neutral-800"
+      {/* Image strip: tap to select; the badge shows the side it's printed on */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-2 scrollbar-none">
+        {layers.map((layer, i) => {
+          const isSelected = layer.id === selectedLayerId;
+          return (
+            <button
+              key={layer.id}
+              type="button"
+              onClick={() => selectAndShow(layer)}
+              className={`relative flex-shrink-0 h-12 w-12 rounded-lg border-2 overflow-hidden cursor-pointer transition-all ${
+                isSelected ? "border-blue-600 ring-2 ring-blue-500/20" : "border-neutral-200 hover:border-neutral-400"
+              }`}
+              style={checkerBg}
+              title={`${layer.name} (${layer.side})`}
+              aria-label={`Image ${i + 1}, ${layer.side}${isSelected ? ", selected" : ""}`}
+            >
+              <img src={layer.src} alt="" className="h-full w-full object-contain" />
+              <span
+                className={`absolute bottom-0 right-0 px-1 text-[8px] font-bold uppercase leading-[14px] rounded-tl-md ${
+                  isSelected ? "bg-blue-600 text-white" : "bg-neutral-800/80 text-white"
                 }`}
               >
-                {target}
-              </button>
-            ))}
-          </div>
-          <span className="text-[8px] font-mono uppercase tracking-wider text-neutral-400">Side</span>
-        </div>
-
-        {/* Size */}
-        <div className="flex flex-col items-center gap-1 sm:order-last">
-          <div className="flex items-center gap-1">
-            <HoldButton title="Smaller" className="h-10 w-10 sm:h-9 sm:w-9" onStep={() => nudgeScale(-0.01)}>
-              <Minus className="h-4 w-4" />
-            </HoldButton>
-            <span className="w-11 text-center text-xs font-bold text-neutral-700 tabular-nums">
-              {Math.round(decalScale * 100)}%
-            </span>
-            <HoldButton title="Bigger" className="h-10 w-10 sm:h-9 sm:w-9" onStep={() => nudgeScale(0.01)}>
-              <Plus className="h-4 w-4" />
-            </HoldButton>
-          </div>
-          <span className="text-[8px] font-mono uppercase tracking-wider text-neutral-400">Size</span>
-        </div>
-
-        {/* Move */}
-        <div className="col-span-2 flex flex-col items-center gap-1">
-          <div className="flex w-full sm:w-auto items-center gap-1.5 sm:gap-1">
-            <HoldButton title="Move left" className={moveBtn} onStep={() => nudgeX(-0.005)}>
-              <ArrowLeft className="h-4 w-4" />
-            </HoldButton>
-            <HoldButton title="Move up" className={moveBtn} onStep={() => nudgeY(0.005)}>
-              <ArrowUp className="h-4 w-4" />
-            </HoldButton>
-            <HoldButton title="Move down" className={moveBtn} onStep={() => nudgeY(-0.005)}>
-              <ArrowDown className="h-4 w-4" />
-            </HoldButton>
-            <HoldButton title="Move right" className={moveBtn} onStep={() => nudgeX(0.005)}>
-              <ArrowRight className="h-4 w-4" />
-            </HoldButton>
-          </div>
-          <span className="text-[8px] font-mono uppercase tracking-wider text-neutral-400">Move (press &amp; hold)</span>
-        </div>
+                {layer.side === "front" ? "F" : "B"}
+              </span>
+            </button>
+          );
+        })}
+        {!atLayerLimit && (
+          <button
+            type="button"
+            onClick={() => startModelUpload(activeSide)}
+            disabled={isUploading}
+            className="flex-shrink-0 h-12 w-12 rounded-lg border-2 border-dashed border-neutral-300 text-neutral-400 hover:border-blue-400 hover:text-blue-600 flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors disabled:opacity-40"
+            title={`Add an image to the ${activeSide}`}
+          >
+            <Plus className="h-4 w-4" />
+            <span className="text-[7px] font-bold uppercase tracking-wider">{activeSide}</span>
+          </button>
+        )}
       </div>
+
+      {!selectedLayer ? (
+        <p className="text-[11px] text-neutral-500 py-2">
+          Add an image to the {activeSide} with <span className="font-bold">+</span>, or generate one with AI. You can
+          place several images on the front and back.
+        </p>
+      ) : (
+        <>
+          {/* Actions for the selected image */}
+          <div className="flex items-center justify-between gap-1 border-t border-neutral-100 pt-2 mb-3 sm:mb-2.5">
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => openCropForLayer(selectedLayer)}
+                className="h-8 sm:h-7 px-2 rounded-lg text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 hover:bg-blue-100 flex items-center gap-1 cursor-pointer"
+                title="Crop the image and round its corners"
+              >
+                <Crop className="h-3.5 w-3.5" />
+                <span>Crop</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleBackground(selectedLayer)}
+                disabled={!!bgBusyId}
+                aria-pressed={!!selectedLayer.source?.bgRemoved}
+                className={`h-8 sm:h-7 px-2 rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors disabled:cursor-wait ${
+                  selectedLayer.source?.bgRemoved
+                    ? "bg-blue-600 text-white hover:bg-blue-700"
+                    : "text-blue-600 bg-blue-50 hover:bg-blue-100"
+                }`}
+                title={selectedLayer.source?.bgRemoved ? "Restore the original background" : "Remove the image background"}
+              >
+                {bgBusyId === selectedLayer.id ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Eraser className="h-3.5 w-3.5" />
+                )}
+                <span>{bgBusyId === selectedLayer.id ? "Removing…" : "BG"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => duplicateLayer(selectedLayer.id)}
+                disabled={atLayerLimit}
+                className={`${iconBtn} text-neutral-500 hover:text-blue-600 hover:bg-blue-50`}
+                title={atLayerLimit ? layerLimitMessage : "Duplicate"}
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => moveLayer(selectedLayer.id, -1)}
+                disabled={selectedIndex <= 0}
+                className={`${iconBtn} text-neutral-500 hover:text-blue-600 hover:bg-blue-50`}
+                title="Send backward"
+              >
+                <SendToBack className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => moveLayer(selectedLayer.id, 1)}
+                disabled={selectedIndex >= layers.length - 1}
+                className={`${iconBtn} text-neutral-500 hover:text-blue-600 hover:bg-blue-50`}
+                title="Bring forward"
+              >
+                <BringToFront className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => resetLayerPlacement(selectedLayer.id)}
+                className={`${iconBtn} text-neutral-500 hover:text-blue-600 hover:bg-blue-50`}
+                title="Reset position, size & rotation"
+              >
+                <UndoIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => removeLayer(selectedLayer.id)}
+              className={`${iconBtn} text-neutral-500 hover:text-red-600 hover:bg-red-50`}
+              title="Remove this image"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Phones: 2-column grid with full-width rows; larger screens: wrap in one block */}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-3 sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-x-4">
+            {/* Side */}
+            <div className="flex flex-col items-center gap-1">
+              <div className="flex w-full sm:w-auto bg-neutral-100 p-1 rounded-xl">
+                {(["front", "back"] as const).map((target) => (
+                  <button
+                    key={target}
+                    type="button"
+                    onClick={() => {
+                      updateLayer(selectedLayer.id, { side: target });
+                      setView(target);
+                    }}
+                    className={`flex-1 sm:flex-none px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase rounded-lg cursor-pointer transition-all ${
+                      selectedLayer.side === target ? "bg-white text-blue-600 shadow-sm" : "text-neutral-500 hover:text-neutral-800"
+                    }`}
+                  >
+                    {target}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[8px] font-mono uppercase tracking-wider text-neutral-400">Side</span>
+            </div>
+
+            {/* Size */}
+            <div className="flex flex-col items-center gap-1">
+              <div className="flex items-center gap-1">
+                <HoldButton title="Smaller" className="h-10 w-10 sm:h-9 sm:w-9" onStep={() => nudgeScale(-0.01)}>
+                  <Minus className="h-4 w-4" />
+                </HoldButton>
+                <span className="w-11 text-center text-xs font-bold text-neutral-700 tabular-nums">
+                  {Math.round(selectedLayer.scale * 100)}%
+                </span>
+                <HoldButton title="Bigger" className="h-10 w-10 sm:h-9 sm:w-9" onStep={() => nudgeScale(0.01)}>
+                  <Plus className="h-4 w-4" />
+                </HoldButton>
+              </div>
+              <span className="text-[8px] font-mono uppercase tracking-wider text-neutral-400">Size</span>
+            </div>
+
+            {/* Rotate */}
+            <div className="flex flex-col items-center gap-1">
+              <div className="flex items-center gap-1">
+                <HoldButton title="Rotate left" className="h-10 w-10 sm:h-9 sm:w-9" onStep={() => rotateBy(2)}>
+                  <RotateCcw className="h-4 w-4" />
+                </HoldButton>
+                <span className="w-11 text-center text-xs font-bold text-neutral-700 tabular-nums">
+                  {Math.round(((selectedLayer.rotation || 0) * 180) / Math.PI)}°
+                </span>
+                <HoldButton title="Rotate right" className="h-10 w-10 sm:h-9 sm:w-9" onStep={() => rotateBy(-2)}>
+                  <RotateCw className="h-4 w-4" />
+                </HoldButton>
+              </div>
+              <span className="text-[8px] font-mono uppercase tracking-wider text-neutral-400">Rotate</span>
+            </div>
+
+            {/* Move */}
+            <div className="flex flex-col items-center gap-1">
+              <div className="flex w-full sm:w-auto items-center gap-1.5 sm:gap-1">
+                <HoldButton title="Move left" className={moveBtn} onStep={() => nudgeX(-0.005)}>
+                  <ArrowLeft className="h-4 w-4" />
+                </HoldButton>
+                <HoldButton title="Move up" className={moveBtn} onStep={() => nudgeY(0.005)}>
+                  <ArrowUp className="h-4 w-4" />
+                </HoldButton>
+                <HoldButton title="Move down" className={moveBtn} onStep={() => nudgeY(-0.005)}>
+                  <ArrowDown className="h-4 w-4" />
+                </HoldButton>
+                <HoldButton title="Move right" className={moveBtn} onStep={() => nudgeX(0.005)}>
+                  <ArrowRight className="h-4 w-4" />
+                </HoldButton>
+              </div>
+              <span className="text-[8px] font-mono uppercase tracking-wider text-neutral-400">Move (press &amp; hold)</span>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 
@@ -909,9 +1121,7 @@ export default function DesignLabPage() {
                 <button
                   onClick={() => {
                     setColor("#ffffff");
-                    setCustomTextureUrl(null);
-                    setDesign("none");
-                    resetDecalPlacement();
+                    clearLayers();
                     setAutoRotate(false);
                     setZoomLevel("wide");
                   }}
@@ -1182,7 +1392,7 @@ export default function DesignLabPage() {
                 {uploadMenuOpen && (
                   <div className="absolute bottom-full left-0 mb-2 z-30 bg-white border border-neutral-200 rounded-xl shadow-lg p-2 flex flex-col gap-1 min-w-[150px] animate-fadeIn">
                     <span className="px-2 pt-1 pb-1.5 text-[9px] font-mono text-neutral-400 uppercase tracking-widest font-bold">
-                      Place image on
+                      Add image to
                     </span>
                     {(["front", "back"] as const).map((target) => (
                       <button
@@ -1292,32 +1502,6 @@ export default function DesignLabPage() {
                   </div>
                 </div>
 
-                {/* Print Placement Front vs Back */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-[10px] font-mono text-neutral-400 uppercase tracking-widest font-bold">
-                    Decal target placement
-                  </span>
-                  <div className="flex bg-neutral-100 p-1 rounded-xl border border-neutral-200 max-w-[200px]">
-                    {(["front", "back"] as const).map((target) => {
-                      const isActive = decalTarget === target;
-                      return (
-                        <button
-                          key={target}
-                          onClick={() => {
-                            setDecalTarget(target);
-                            setView(target);
-                          }}
-                          className={`flex-1 py-1.5 text-[10px] font-bold uppercase rounded-lg cursor-pointer transition-all ${
-                            isActive ? "bg-white text-black shadow-sm" : "text-neutral-500 hover:text-neutral-800"
-                          }`}
-                        >
-                          {target}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
                 {/* Size Swatch Picker */}
                 <div className="flex flex-col gap-2">
                   <span className="text-[10px] font-mono text-neutral-400 uppercase tracking-widest font-bold">
@@ -1400,9 +1584,10 @@ export default function DesignLabPage() {
 
           <button
             onClick={() => {
-              resetDecalPlacement();
+              if (selectedLayer) resetLayerPlacement(selectedLayer.id);
               setActiveTool(null);
             }}
+            title="Reset the selected image's position, size & rotation"
             className="flex flex-col items-center gap-1 text-neutral-400 hover:text-neutral-800 transition-colors cursor-pointer"
           >
             <UndoIcon className="h-5 w-5" />

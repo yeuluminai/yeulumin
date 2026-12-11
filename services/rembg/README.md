@@ -1,0 +1,47 @@
+# Background-removal service
+
+A small HTTP wrapper around [rembg](https://github.com/danielgatis/rembg) (MIT). The Design Lab's
+"Remove BG" button calls the Next.js route `/api/remove-bg`, which checks that the user is
+logged in and forwards the image here with a shared key.
+
+```
+Browser ──▶ /api/remove-bg (login + size checks) ──▶ this service (X-API-Key) ──▶ transparent PNG
+```
+
+## Run locally
+
+```bash
+cd services/rembg
+docker build -t yeulumin-rembg .
+docker run --rm -p 7000:8080 -e REMBG_API_KEY=some-long-random-string yeulumin-rembg
+```
+
+Then in the app's `.env.local`:
+
+```
+REMBG_URL=http://localhost:7000
+REMBG_API_KEY=some-long-random-string
+```
+
+Restart `npm run dev` after changing env vars. Check the service with `curl http://localhost:7000/health`.
+
+## Deploy
+
+Any container host works (Google Cloud Run, Railway, Render, Fly.io, a VPS). It runs on CPU:
+plan for about 2 vCPU and 2 GB RAM. Set `REMBG_API_KEY` on the service and the same value plus
+`REMBG_URL` (the service's URL) in the Next.js app's environment. Vercel can't host this service
+itself (the model is too large for serverless functions), but a Vercel app can call it.
+
+On hosts that scale to zero (Cloud Run), the first request after an idle period waits a few
+seconds while the model loads.
+
+## Settings (environment variables)
+
+| Variable | Default | Notes |
+|---|---|---|
+| `REMBG_API_KEY` | (required) | Shared secret; requests without it get 401 |
+| `REMBG_MODEL` | `isnet-general-use` | Also a build-time setting: rebuild after changing it. Others: `u2net`, `u2netp` (small, fast), `birefnet-general` (best, heavier) |
+| `REMBG_MAX_BYTES` | 10 MB | Largest upload accepted |
+| `REMBG_MAX_SIDE` | 2048 | Largest image side in pixels |
+
+Check each model's licence before using it commercially.
