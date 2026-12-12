@@ -78,20 +78,25 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       setLoading(false);
     });
 
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
+    // Listen for auth changes. Supabase runs this callback while holding its auth lock,
+    // so it must not await another Supabase call: that deadlocks the client, and every
+    // later getSession() (e.g. the one in removeBackground) hangs forever. The profile
+    // fetch is deferred until the lock is released.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session) {
+        setUser(session.user);
+        if (event === "TOKEN_REFRESHED") return; // same user; profile is unchanged
         setLoading(true);
-        if (session) {
-          setUser(session.user);
+        setTimeout(async () => {
           await fetchProfile(session.user.id);
-        } else {
-          setUser(null);
-          setProfile(null);
-        }
+          setLoading(false);
+        }, 0);
+      } else {
+        setUser(null);
+        setProfile(null);
         setLoading(false);
       }
-    );
+    });
 
     return () => {
       subscription.unsubscribe();

@@ -72,13 +72,27 @@ export async function removeBackground(src: string): Promise<string> {
 
   const form = new FormData();
   form.append("file", blob, "image");
-  const { data } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
+  // Never let a stuck auth client keep the button spinning
+  const session = await Promise.race([
+    supabase.auth.getSession(),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("Couldn't check your login. Please refresh the page and try again.")), 10_000)
+    ),
+  ]);
+  const token = session.data.session?.access_token;
 
+  // The server allows 60s for the model plus up to a minute for a sleeping host to wake up
   const res = await fetch("/api/remove-bg", {
     method: "POST",
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     body: form,
+    signal: AbortSignal.timeout(130_000),
+  }).catch((err) => {
+    throw new Error(
+      err instanceof Error && err.name === "TimeoutError"
+        ? "Background removal took too long. Please try again."
+        : "Couldn't reach the server. Check your connection and try again."
+    );
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);

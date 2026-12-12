@@ -5,7 +5,9 @@ import { createClient } from "@supabase/supabase-js";
 // transparent PNG. The service URL and key stay on the server; only logged-in users may call it.
 
 const MAX_BYTES = 10 * 1024 * 1024;
-const TIMEOUT_MS = 60_000;
+// Covers a sleeping host waking up (Render's free tier can take about a minute) plus processing
+const TIMEOUT_MS = 110_000;
+export const maxDuration = 120;
 
 const fail = (status: number, error: string) => NextResponse.json({ success: false, error }, { status });
 
